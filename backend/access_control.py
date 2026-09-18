@@ -1,10 +1,12 @@
 """Role-based access control: who can see whose uploaded sales data.
 
-Hierarchy (top to bottom): manager -> senior_executive -> executive. A
-user's visibility is scoped to their own reporting branch, walked downward
-from themselves - see ACCESS-CONTROL.md for the full model, the
-"unattributed legacy data" policy, and the deleted/unassigned-manager edge
-case.
+Hierarchy is arbitrary depth, mirroring each person's real Microsoft 365
+manager chain exactly (no fixed number of tiers) - a user's visibility is
+scoped to their own reporting branch, walked downward from themselves via
+reports_to_id, however many levels that branch actually has. Profiles
+(and reports_to_id) are only ever created by an admin via backend/admin.py
+- see ACCESS-CONTROL.md for the full model, the "unattributed legacy
+data" policy, and the deleted/unassigned-manager edge case.
 
 File OWNERSHIP is determined by the filesystem, not the database: each
 employee's uploads live in data/employees/<name>/ (see
@@ -48,17 +50,10 @@ from backend.db import get_user_by_id, list_direct_reports
 def get_accessible_user_ids(user_row) -> set[int]:
     """Self, plus every user reachable by walking down the reports_to_id
     chain (not just direct reports) - i.e. the user's own branch only.
-
-    role is None for an account that hasn't completed profile setup yet -
-    treated the same as "executive" (self only) as a safe default, though
-    require_role_assigned (below) blocks data access entirely until it's
-    set, so this path is mostly defensive.
-    """
+    Arbitrary depth, not tied to any fixed role tier - someone with no
+    reports simply gets back {self} once the walk below finds nothing to
+    add, so this needs no role check at all."""
     uid = user_row["id"]
-    role = user_row["role"]
-
-    if role != "manager" and role != "senior_executive":
-        return {uid}
 
     accessible = {uid}
     frontier = [uid]
@@ -97,9 +92,11 @@ def get_accessible_filenames(user_row, data_dir: Path) -> set[str]:
     accessible: set[str] = set()
 
     # Legacy/unattributed data (predates per-employee folders): visible
-    # only to managers (the broadest legitimate role) rather than everyone
-    # or no one - see ACCESS-CONTROL.md's "Unattributed data" section.
-    if user_row["role"] == "manager":
+    # only to whoever is at the top of their own branch (no manager above
+    # them - the role-agnostic equivalent of the old "manager" tier, the
+    # broadest legitimate visibility) rather than everyone or no one - see
+    # ACCESS-CONTROL.md's "Unattributed data" section.
+    if user_row["reports_to_id"] is None:
         for path in data_dir.glob("*.xlsx"):
             accessible.add(path.name)
 
@@ -133,14 +130,11 @@ def find_owning_employee_folder(filename: str, data_dir: Path) -> str | None:
     return matches[0].parent.name if matches else None
 
 
-def require_role_assigned(user: dict = Depends(get_current_user)) -> dict:
-    """FastAPI dependency for every data-bearing endpoint - blocks access
-    until the user has picked a role/manager via POST /auth/complete-profile.
-    Distinct from a plain 401: the user IS authenticated, just not yet
-    positioned in the hierarchy, so nothing has an owner to check against."""
-    if user["role"] is None:
-        raise HTTPException(
-            status_code=403,
-            detail="Complete your profile (role and reporting line) before continuing.",
-        )
+def require_admin(user: dict = Depends(get_current_user)) -> dict:
+    """FastAPI dependency for backend/admin.py's endpoints - 403s unless
+    the current user has been granted admin rights (backend/db.py's
+    set_admin). This is the only way profiles get created now - see
+    ACCESS-CONTROL.md."""
+    if not user["is_admin"]:
+        raise HTTPException(status_code=403, detail="Admin access required.")
     return user

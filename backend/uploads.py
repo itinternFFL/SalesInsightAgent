@@ -84,4 +84,15 @@ def build_upload_summary(result: UploadParseResult, saved_path: Path) -> str:
             )
     lines.append("**Anomalies:** " + ("; ".join(anomalies) if anomalies else "None detected."))
 
+    # Set only when a sheet couldn't be extracted structurally (currently:
+    # a .docx with no real tables - see src/docx_ingest.py) - shows the
+    # admin something real instead of just "0 rows" with no context.
+    for s in result.sheets:
+        if s.raw_text:
+            lines.append("")
+            preview = s.raw_text.strip()
+            if len(preview) > 800:
+                preview = preview[:800] + "..."
+            lines.append(f"**Extracted text from {s.sheet_name}:**\n{preview}")
+
     return "\n".join(lines)

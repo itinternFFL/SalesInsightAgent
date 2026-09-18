@@ -10,8 +10,9 @@ answers.
 
 ## How it works (RAG pipeline)
 
-1. **Ingest** (`src/ingest.py`) — loads every `data/*.xlsx` file (Cereals and
-   Dairy sheets), cleans and normalizes them into one tidy pandas
+1. **Ingest** (`src/ingest.py`) — loads every report in `data/` (Excel
+   `.xlsx`, PDF, or Word `.docx` — see "Adding new monthly reports" below),
+   cleans and normalizes the Cereals/Dairy data into one tidy pandas
    DataFrame (~55K transaction rows), cached to `cache/master_sales.parquet`.
 2. **Summarize** (`src/summarize.py`) — instead of embedding raw rows (too
    many, too noisy), pandas `groupby` aggregations turn the raw data into a
@@ -82,7 +83,7 @@ venv\Scripts\activate
 python -m src.chat
 ```
 
-The first run of any of these builds the index (parses the Excel files,
+The first run of any of these builds the index (parses the report files,
 computes summaries, generates embeddings) — this takes a bit. Every run
 after that is instant because the index is cached in `cache/`. Answers
 themselves take a few seconds to a couple of minutes since the model runs
@@ -101,12 +102,21 @@ button) - it validates and merges automatically, with an auto-generated
 summary. See `DEPLOYMENT.md`'s "After deployment" section for the
 production equivalent.
 
-You can also drop the `.xlsx` file into `data/` directly (same format:
-sheets named `Cereals` and `Dairy` - the header row is detected
-automatically, so it doesn't have to be a fixed row). The next time you run
-the agent, it will notice the new file is newer than the cache and rebuild
-automatically. If you ever want to force a full rebuild, just delete the
-`cache/` folder.
+**Supported formats**: Excel (`.xlsx`), PDF, and Word (`.docx`) - detected
+from the file's actual content, not its name. Excel needs sheets named
+`Cereals`/`Dairy` (the header row is detected automatically, so it doesn't
+have to be a fixed row); PDF/Word need the same columns as a table, with
+a "Cereals" or "Dairy" heading nearby so the right one gets picked -
+otherwise you'll be asked to confirm. A Word document with the sales data
+written as prose rather than a real table isn't parsed automatically yet
+(see `src/docx_ingest.py`) - it comes back as 0 rows with the extracted
+text shown for manual review, rather than risk fabricating figures from
+free text with no real sample to validate against.
+
+You can also drop a file directly into `data/` (same rules as above). The
+next time you run the agent, it will notice the new file is newer than the
+cache and rebuild automatically. If you ever want to force a full rebuild,
+just delete the `cache/` folder.
 
 ## Checking accuracy
 
@@ -148,21 +158,36 @@ generation step changes.
 ## Project structure
 
 ```
-data/                  monthly sales report Excel files (input, not modified)
+data/                  monthly sales reports (Excel/PDF/Word, input, not modified)
 cache/                 generated: cleaned data + embeddings (safe to delete)
 deploy/                systemd unit + nginx config templates for the backend server
 DEPLOYMENT.md          full deployment runbook (Vercel frontend + self-hosted backend)
+ACCESS-CONTROL.md      RBAC model - hierarchy, admin profile creation, file scoping
 eval_accuracy.py       answer-correctness evaluation - see "Checking accuracy" above
 eval_rbac_accuracy.py  RBAC scoping evaluation - see "Checking accuracy" above
+scripts/
+  bulk_import_users.py bulk-create employee accounts from an explicit CSV
+  make_admin.py         one-time bootstrap for the first admin - see SETUP.md
 backend/
   main.py              FastAPI server: /api/stats, /api/chat, /api/upload(/resolve)
+  admin.py             admin-only profile create/edit/delete, linked to M365
+  data_files.py         per-user data-folder viewing/management
+  auth.py / local_auth.py   Microsoft SSO / email-password sign-in
+  graph_client.py       read-only Microsoft Graph helper
   uploads.py           upload staging, filename disambiguation, summary text
-frontend/              React (Vite) chat UI
-  src/App.jsx           chat interface, file upload, dataset sidebar
+frontend/              React (Vite) UI
+  src/App.jsx           top-level state, page switching
+  src/Sidebar.jsx        collapsible left nav (Chat/Data/Admin, access-based)
+  src/ChatView.jsx       chat interface + file upload
+  src/DataPage.jsx       per-user data-folder viewing/management
+  src/AdminPanel.jsx     admin profile create/edit/delete
   src/App.css            layout + component styles (glassmorphism theme)
   src/index.css          base theme tokens, font stack
 src/
-  ingest.py            load + clean Excel files -> one DataFrame; upload validation
+  ingest.py            load + clean report files -> one DataFrame; upload validation
+  file_types.py         signature-based file-type detection (xlsx/pdf/docx)
+  pdf_ingest.py          PDF table extraction
+  docx_ingest.py         Word table extraction
   summarize.py         pandas aggregations -> text summary chunks
   embeddings.py         local embedding model wrapper
   index.py             build/cache the embedded index; hybrid retrieval

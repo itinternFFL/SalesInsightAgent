@@ -1,5 +1,7 @@
 pandas
 openpyxl
+pdfplumber
+python-docx
 pyarrow
 numpy
 sentence-transformers
@@ -8,6 +10,7 @@ ollama
 fastapi
 uvicorn[standard]
 msal
+requests
 python-dotenv
 itsdangerous
 bcrypt

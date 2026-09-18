@@ -20,7 +20,9 @@ from backend.access_control import (
     find_owning_employee_folder,
     get_accessible_filenames,
     get_accessible_user_ids,
+    require_admin,
 )
+from fastapi import HTTPException
 
 
 @pytest.fixture
@@ -73,9 +75,43 @@ def test_executive_sees_only_self(fresh_db):
     assert manager["id"] not in accessible
 
 
-def test_user_with_no_role_sees_only_self(fresh_db):
-    user = _make_user(fresh_db, "u@x.com", "Unassigned", None)
+def test_user_with_no_reports_sees_only_self(fresh_db):
+    """Access is arbitrary-depth now (see ACCESS-CONTROL.md) - there's no
+    role check at all, just a walk down reports_to_id. Anyone with nobody
+    reporting to them - regardless of how deep their own branch goes -
+    gets back just themselves."""
+    user = _make_user(fresh_db, "u@x.com", "Leaf", None)
     assert get_accessible_user_ids(user) == {user["id"]}
+
+
+def test_arbitrary_depth_beyond_three_levels(fresh_db):
+    """The old fixed manager/senior_executive/executive shape is gone -
+    confirm the walk still works correctly for a chain deeper than 3
+    levels, matching a real M365 org chart of any depth (see
+    backend/admin.py's auto-chain creation)."""
+    top = _make_user(fresh_db, "l1@x.com", "L1", None)
+    l2 = _make_user(fresh_db, "l2@x.com", "L2", None, top["id"])
+    l3 = _make_user(fresh_db, "l3@x.com", "L3", None, l2["id"])
+    l4 = _make_user(fresh_db, "l4@x.com", "L4", None, l3["id"])
+    l5 = _make_user(fresh_db, "l5@x.com", "L5", None, l4["id"])
+
+    assert get_accessible_user_ids(top) == {
+        top["id"], l2["id"], l3["id"], l4["id"], l5["id"],
+    }
+    assert get_accessible_user_ids(l3) == {l3["id"], l4["id"], l5["id"]}
+    assert get_accessible_user_ids(l5) == {l5["id"]}
+
+
+def test_require_admin_rejects_non_admin_allows_admin(fresh_db):
+    non_admin = _make_user(fresh_db, "u@x.com", "Regular", None)
+    non_admin["is_admin"] = 0
+    with pytest.raises(HTTPException) as exc_info:
+        require_admin(non_admin)
+    assert exc_info.value.status_code == 403
+
+    admin = _make_user(fresh_db, "a@x.com", "Admin", None)
+    admin["is_admin"] = 1
+    assert require_admin(admin) == admin
 
 
 def test_reassignment_takes_effect_immediately(fresh_db):

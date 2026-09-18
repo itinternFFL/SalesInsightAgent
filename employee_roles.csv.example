@@ -1,0 +1,4 @@
+email,role,reports_to_email
+priya.manager@faujifoods.com,manager,
+imran.senior@faujifoods.com,senior_executive,priya.manager@faujifoods.com
+sara.exec@faujifoods.com,executive,imran.senior@faujifoods.com

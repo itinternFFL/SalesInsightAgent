@@ -21,10 +21,11 @@ from backend.access_control import (
     find_owning_employee_folder,
     get_accessible_filenames,
     get_accessible_user_ids,
-    require_role_assigned,
 )
+from backend.admin import router as admin_router
 from backend.auth import get_current_user
 from backend.auth import router as auth_router
+from backend.data_files import router as data_files_router
 from backend.db import get_user_by_id, init_db, record_file_upload
 from backend.local_auth import router as local_auth_router
 from backend.uploads import (
@@ -34,8 +35,19 @@ from backend.uploads import (
     stash_pending,
 )
 from src.agent import MODEL, answer
+from src.file_types import detect_file_type
 from src.index import build_index_from_df
-from src.ingest import DATA_DIR, canonical_filename, load_all, parse_upload
+from src.ingest import DATA_DIR, UnsupportedFileError, canonical_filename, load_all, parse_upload
+
+# Extension a saved file gets named with, driven by its actual detected
+# content type - never a client-supplied filename's extension, which
+# could be wrong or absent (see /api/upload/resolve, which only has the
+# stashed bytes to go on, not the original filename at all).
+_EXTENSION_BY_TYPE = {"xlsx": ".xlsx", "pdf": ".pdf", "docx": ".docx"}
+
+
+def _detected_extension(file_bytes: bytes) -> str:
+    return _EXTENSION_BY_TYPE.get(detect_file_type(file_bytes), ".xlsx")
 
 # _state["master_df"] is the whole company dataset - every user's queries
 # are scoped down from it per-request via _scoped_data(), never served
@@ -108,6 +120,8 @@ app.add_middleware(
 
 app.include_router(auth_router)
 app.include_router(local_auth_router)
+app.include_router(admin_router)
+app.include_router(data_files_router)
 
 
 class ChatRequest(BaseModel):
@@ -184,7 +198,11 @@ def _ensure_can_replace_file(user: dict, filename: str):
     see backend/access_control.py's find_owning_employee_folder."""
     owning_folder = find_owning_employee_folder(filename, DATA_DIR)
     if owning_folder is None:
-        if user["role"] != "manager":
+        # Legacy/unattributed file - only someone at the top of their own
+        # branch (no manager above them) may replace it, same role-
+        # agnostic equivalent of "manager" used in
+        # access_control.get_accessible_filenames.
+        if user["reports_to_id"] is not None:
             raise HTTPException(status_code=403, detail="You don't have permission to replace this file.")
         return
     accessible_rows = (get_user_by_id(uid) for uid in get_accessible_user_ids(user))
@@ -199,7 +217,7 @@ def me(user: dict = Depends(get_current_user)):
 
 
 @app.get("/api/stats")
-def stats(user: dict = Depends(require_role_assigned)):
+def stats(user: dict = Depends(get_current_user)):
     scoped_df, _ = _scoped_data(user)
     if scoped_df.empty:
         return {"rows": 0, "months": [], "categories": [], "model": MODEL}
@@ -212,7 +230,7 @@ def stats(user: dict = Depends(require_role_assigned)):
 
 
 @app.post("/api/chat", response_model=ChatResponse)
-def chat(req: ChatRequest, user: dict = Depends(require_role_assigned)):
+def chat(req: ChatRequest, user: dict = Depends(get_current_user)):
     # scoped_df is exactly - and only - the data this user is permitted to
     # see. Every step below builds from it alone: no step ever compares
     # against, reads, or reasons about anything outside it, including to
@@ -232,9 +250,12 @@ def chat(req: ChatRequest, user: dict = Depends(require_role_assigned)):
 
 
 @app.post("/api/upload")
-async def upload(file: UploadFile = File(...), user: dict = Depends(require_role_assigned)):
+async def upload(file: UploadFile = File(...), user: dict = Depends(get_current_user)):
     file_bytes = await file.read()
-    result = parse_upload(file_bytes, file.filename)
+    try:
+        result = parse_upload(file_bytes, file.filename)
+    except UnsupportedFileError as e:
+        return {"status": "error", "message": str(e)}
 
     if result.month is None:
         return {
@@ -246,7 +267,7 @@ async def upload(file: UploadFile = File(...), user: dict = Depends(require_role
             ),
         }
 
-    canonical_name = canonical_filename(result.month)
+    canonical_name = canonical_filename(result.month, _detected_extension(file_bytes))
     existing_path = _find_existing_path(canonical_name)
     naming_conflict = existing_path is not None
     target_path = existing_path or (
@@ -293,7 +314,7 @@ async def upload(file: UploadFile = File(...), user: dict = Depends(require_role
 
 
 @app.post("/api/upload/resolve")
-def resolve_upload(req: ResolveRequest, user: dict = Depends(require_role_assigned)):
+def resolve_upload(req: ResolveRequest, user: dict = Depends(get_current_user)):
     file_bytes = read_pending(req.upload_id)
     if file_bytes is None:
         return {"status": "error", "message": "This upload has expired or was already resolved."}
@@ -302,8 +323,13 @@ def resolve_upload(req: ResolveRequest, user: dict = Depends(require_role_assign
         discard_pending(req.upload_id)
         return {"status": "skipped", "summary": "Upload discarded - no changes made."}
 
-    result = parse_upload(file_bytes, "upload.xlsx")
-    canonical_name = canonical_filename(result.month)
+    extension = _detected_extension(file_bytes)
+    try:
+        result = parse_upload(file_bytes, f"upload{extension}")
+    except UnsupportedFileError as e:
+        discard_pending(req.upload_id)
+        return {"status": "error", "message": str(e)}
+    canonical_name = canonical_filename(result.month, extension)
     own_folder_path = DATA_DIR / "employees" / employee_folder_name(user) / canonical_name
 
     if req.action == "replace":

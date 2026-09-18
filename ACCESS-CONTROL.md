@@ -1,43 +1,49 @@
 # Role-Based Access Control
 
-Who can see which sales data, based on a 3-tier reporting hierarchy.
+Who can see which sales data, based on an arbitrary-depth reporting
+hierarchy that mirrors each person's real Microsoft 365 manager chain.
 
 ## The hierarchy
 
-```
-Manager
-  └─ Senior Executive (reports to a Manager)
-       └─ Executive / Employee (reports to a Senior Executive)
-```
+Every user has a `reports_to_id` pointing at the user one level up
+(`NULL` for someone at the top of their own branch). This lives in the
+`users` table in `db/users.db` (see `backend/db.py`). There is no fixed
+number of tiers or role labels (an earlier version had a fixed
+manager/senior_executive/executive 3-tier shape - retired; the `role`
+column still exists in the schema but is no longer read by anything
+access-related, kept only to avoid a destructive migration) - a branch is
+exactly as deep as the real org chart it was built from.
 
-Every user has a `role` (`manager` | `senior_executive` | `executive`) and a
-`reports_to_id` pointing at the user one level up (`NULL` for a manager -
-they're the top of their own branch). This lives in the `users` table in
-`db/users.db` (see `backend/db.py`).
+**Profiles are admin-created, not self-declared, and always linked to a
+real Microsoft 365 account.** There is no self-registration anywhere in
+the app. An admin (a user with `is_admin` set - `backend/db.py`'s
+`set_admin`) creates a profile by supplying just an email
+(`POST /admin/profiles`, `backend/admin.py`); the person's real name and
+manager are pulled from Microsoft Graph (read-only - see
+`backend/graph_client.py`), and if that manager doesn't have a profile
+yet, every missing ancestor above them is created automatically too,
+walking the real chain until it hits someone who already has a profile
+or the real top of the organization. A Microsoft SSO login for an email
+with no existing profile is rejected (`backend/auth.py`'s `callback()`,
+`login_error=no_profile`) rather than auto-creating a blank account - see
+"Admin-only profile creation" below for the full flow.
 
-**Roles are self-declared, not admin-assigned.** A user picks their own
-role and manager at registration (email/password) or on first Microsoft SSO
-login (see `POST /auth/complete-profile`, shown to a first-time SSO user by
-`frontend/src/CompleteProfile.jsx`). This is a deliberate simplification for
-a small internal tool with no admin panel - the tradeoff is that domain
-membership is verified (Microsoft tenant, or an `@yourdomain` email per
-`SETUP.md`) but a person's *claimed role* is not independently verified.
-Nothing stops someone from registering as "Manager." If that gap matters,
-the fix is an admin-approval step before a role becomes active - not
-currently built.
+The very first admin is bootstrapped via `scripts/make_admin.py` (a
+one-time, manually-run script - see `SETUP.md`), since an admin can't be
+created by an admin before one exists.
 
 ## Access rules
 
 Visibility is scoped strictly to a user's own reporting branch, walked
-**down** from themselves - never sideways, never up:
+**down** from themselves via `reports_to_id` - never sideways, never up,
+however many levels deep that branch goes:
 
-- **Manager**: own data + every Senior Executive and Executive/Employee
-  below them in their branch.
-- **Senior Executive**: own data + every Executive/Employee who reports up
-  through them. Cannot see their Manager, or any other Senior Executive's
-  branch.
-- **Executive / Employee**: own data only. Cannot see peers, their Senior
-  Executive, or their Manager.
+- Someone at the top of their own branch (`reports_to_id IS NULL`) sees
+  their own data plus everyone below them, at any depth.
+- Anyone in the middle of a branch sees their own data plus everyone
+  below *them*, but nothing above or to the side (no peers, no manager,
+  no other branch).
+- Someone with nobody reporting to them sees only their own data.
 
 ## What "data" means here, and where it lives
 
@@ -100,10 +106,11 @@ whoever administers the machine.
 `backend/access_control.py`:
 
 - **`get_accessible_user_ids(user_row) -> set[int]`** - self, plus every
-  user reachable by walking down `reports_to_id` in the database (not just
-  direct reports - a Manager's set includes their Senior Executives'
-  Executives too). Executives (and anyone with no role yet) get back just
-  `{self}`. This is the one place the reporting hierarchy is consulted.
+  user reachable by walking down `reports_to_id` in the database (not
+  just direct reports - it walks the whole branch, however deep). Someone
+  with nobody reporting to them gets back just `{self}`, with no role
+  check involved at all. This is the one place the reporting hierarchy is
+  consulted.
 - **`employee_folder_name(user_row) -> str`** - the single definition of
   "this user's folder name," used both when writing a new upload and when
   reading who owns what - keeping the write path and read path in
@@ -112,16 +119,48 @@ whoever administers the machine.
 - **`get_accessible_filenames(user_row, data_dir) -> set[str]`** - turns
   the accessible user-id set into actual filenames by listing each
   accessible employee's folder directly off disk (plus the legacy
-  top-level files, manager-only - see "Unattributed data" below). No
-  caching, no database lookup for ownership - just a fresh directory
-  listing per call.
+  top-level files, visible only to someone at the top of their own branch
+  - see "Unattributed data" below). No caching, no database lookup for
+  ownership - just a fresh directory listing per call.
 - **`find_owning_employee_folder(filename, data_dir) -> str | None`** -
   the same folder-location lookup, used by the replace-permission check
   instead of a database query.
-- **`require_role_assigned`** - a FastAPI dependency that 403s any
-  data-bearing request from a user who hasn't picked a role yet. Used
-  instead of the plain `get_current_user` on every endpoint that touches
-  sales data.
+- **`require_admin`** - a FastAPI dependency that 403s any request from a
+  user who isn't an admin. Used by every endpoint in `backend/admin.py` -
+  the only place profiles get created (see "Admin-only profile creation"
+  below).
+
+## Admin-only profile creation
+
+There is no self-registration - every profile is created by an admin and
+always linked to a real Microsoft 365 account:
+
+- **`POST /admin/profiles`** (`backend/admin.py`, admin-only) - takes just
+  an email. `backend/graph_client.py` (read-only Graph calls, never
+  writes to Entra ID) looks up that person's real display name and
+  manager. If the manager doesn't have a profile yet, `resolve_chain`
+  walks further up the real chain, collecting every missing ancestor,
+  until it reaches someone who already has a profile or the real top of
+  the org (no manager set). `materialize_chain` then creates/updates
+  every discovered person top-down, so a parent always exists before a
+  child references it via `reports_to_id`.
+- **`GET /admin/profiles`** - lists every profile (name, email,
+  `reports_to_id`, `is_admin`) for the admin UI's org-tree view.
+- **`backend/db.py`'s `upsert_profile`** never touches `is_admin` on
+  conflict (only gets its default of 0 on INSERT) - re-running a profile
+  creation, or auto-creating an ancestor who happens to already be an
+  admin, can never silently strip admin rights. The only way to grant or
+  revoke admin rights is `set_admin(email, bool)`, called explicitly.
+- **Bootstrapping the first admin**: `scripts/make_admin.py <email>` - a
+  one-time, manually-run script (same pattern as
+  `scripts/bulk_import_users.py` and
+  `deploy/setup-folder-permissions.ps1`) that does the same chain
+  resolution an in-app creation would, then grants admin rights. Needed
+  because an admin can't be created by an admin before one exists.
+- **Login enforcement**: `backend/auth.py`'s SSO `callback()` looks up
+  the signed-in email and rejects the login (`login_error=no_profile`)
+  if no profile exists, instead of auto-creating a blank one. This is the
+  actual point where "no self-service account creation" is enforced.
 
 Every relevant endpoint in `backend/main.py` filters through these before
 touching data - **enforcement is server-side only**, the frontend never
@@ -142,15 +181,15 @@ check the target id against `get_accessible_user_ids(current_user)` and
 
 ## Edge cases
 
-- **No reports (Executive)**: `get_accessible_user_ids` returns `{self}` -
-  no special-casing needed, it falls out of the walk naturally.
+- **Leaf node (nobody reports to them)**: `get_accessible_user_ids`
+  returns `{self}` - no special-casing needed, it falls out of the walk
+  naturally.
 - **Reporting-structure or folder changes**: nothing here is cached.
   Every request re-reads `reports_to_id` from the database and re-lists
-  the relevant folders fresh, so reassigning someone to a different
-  Senior Executive, or moving/adding a file, takes effect on their very
-  next request - no invalidation step required. (See "Performance &
-  caching" below for the one thing that *is* cached, and why it's still
-  always correct.)
+  the relevant folders fresh, so a reassignment or moving/adding a file
+  takes effect on their very next request - no invalidation step
+  required. (See "Performance & caching" below for the one thing that
+  *is* cached, and why it's still always correct.)
 - **Deleted or unassigned manager**: there's no delete-user endpoint in the
   app yet, but if a row were ever removed directly from the database, any
   user whose `reports_to_id` pointed at it becomes an orphan. This is
@@ -159,16 +198,15 @@ check the target id against `get_accessible_user_ids(current_user)` and
   `reports_to_id` on an ancestor is simply never followed - it can only
   shrink what's visible (the orphan's own branch stays intact, but nobody
   above them can see it anymore), never leak data to the wrong person.
-  The same logic covers a user who hasn't picked a manager yet
-  (`reports_to_id IS NULL` on a non-manager) - they're invisible to
-  everyone until they complete that step. Fixing an orphaned branch means
-  reassigning it via `POST /auth/complete-profile`, same as any other
-  reassignment.
+  Fixing an orphaned branch means an admin creating/re-linking a profile
+  for the missing manager (`POST /admin/profiles` re-resolves and
+  re-links automatically from the real M365 chain).
 - **Unattributed (legacy) data**: files sitting directly in `data/` (not
   under any `data/employees/<name>/` folder) predate per-employee folders
-  entirely. Policy: visible to **managers only** - the broadest legitimate
-  role - rather than everyone (would leak across branches) or no one
-  (would silently vanish real data). To attach a legacy file to a specific
+  entirely. Policy: visible only to whoever is at the **top of their own
+  branch** (`reports_to_id IS NULL`) - the broadest legitimate visibility
+  - rather than everyone (would leak across branches) or no one (would
+  silently vanish real data). To attach a legacy file to a specific
   employee, either move it into their `data/employees/<name>/` folder by
   hand, or re-upload it through the app (which writes it into the
   uploader's folder, same as any new upload).
@@ -222,15 +260,22 @@ only to what the asker can see - there's no longer a faster path for it.
 schema (no `role`/`reports_to_id`) and `CREATE TABLE IF NOT EXISTS` won't
 alter it. If the backend errors with `no such column: role`, delete
 `db/users.db` and restart - any existing local/password accounts will need
-to register again. Not an issue in production if RBAC ships before the
-first real deployment (see `DEPLOYMENT.md`).
+an admin to re-create their profile. Not an issue in production if RBAC
+ships before the first real deployment (see `DEPLOYMENT.md`).
+
+`is_admin` was added later, after `role`/`reports_to_id` already existed
+in some databases - `backend/db.py`'s `init_db()` runs an idempotent
+`ALTER TABLE users ADD COLUMN is_admin ...` (ignoring the "duplicate
+column" error on a database that already has it) specifically so this one
+doesn't need the same delete-and-restart treatment.
 
 ## Testing
 
 `tests/test_access_control.py` (`python -m pytest tests/test_access_control.py -v`)
-covers: a Manager seeing their whole branch, a Senior Executive seeing only
-their own Executives (Manager and sibling-branch data excluded), an
-Executive seeing only themselves (peers excluded), a no-role user, live
+covers: a top-of-branch user seeing their whole branch, a mid-branch user
+seeing only their own sub-branch (everyone above and to the side
+excluded), a leaf user seeing only themselves, a chain deeper than the
+old fixed 3 tiers, `require_admin` accepting/rejecting correctly, live
 reassignment, an orphaned report, folder-based file scoping end-to-end
 (including that moving a file between employee folders changes access on
 the very next call, with no cache to invalidate), and

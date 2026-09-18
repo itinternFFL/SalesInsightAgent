@@ -25,6 +25,7 @@ def init_db():
                 password_hash TEXT,
                 role TEXT,
                 reports_to_id INTEGER REFERENCES users(id),
+                is_admin INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
             """
@@ -38,6 +39,14 @@ def init_db():
             )
             """
         )
+        # Upgrade path for a users.db created before is_admin existed -
+        # CREATE TABLE IF NOT EXISTS won't add it to an already-existing
+        # table. Harmless to re-run - the second+ call always hits the
+        # "duplicate column" branch and is ignored.
+        try:
+            conn.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass
 
 
 @contextmanager
@@ -84,15 +93,100 @@ def create_user(
         ).fetchone()
 
 
-def get_or_create_sso_user(email: str, name: str) -> sqlite3.Row:
-    """Microsoft SSO never sets a password or a role - a first-time SSO user
-    lands with role=NULL (see backend/access_control.py's
-    require_role_assigned) until they complete their profile via
-    POST /auth/complete-profile."""
-    existing = get_user_by_email(email)
-    if existing is not None:
-        return existing
-    return create_user(email, name, password_hash=None)
+def upsert_sso_profile(
+    email: str, name: str, role: str, reports_to_id: int | None
+) -> sqlite3.Row:
+    """Create-or-update a user by email with a role/reporting-line already
+    known (no password) - used by scripts/bulk_import_users.py, the
+    explicit-CSV bulk-import path (distinct from backend/admin.py's
+    Graph-chain-derived upsert_profile below). Re-running the import
+    safely converges (updates name/role/reports_to_id in place) rather
+    than duplicating. Never touches password_hash, so an existing
+    email/password account sharing this email keeps its password either
+    way."""
+    with _connect() as conn:
+        conn.execute(
+            """INSERT INTO users (email, name, role, reports_to_id)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT(email) DO UPDATE SET
+                 name = excluded.name,
+                 role = excluded.role,
+                 reports_to_id = excluded.reports_to_id""",
+            (email.lower(), name, role, reports_to_id),
+        )
+        return conn.execute(
+            "SELECT * FROM users WHERE email = ?", (email.lower(),)
+        ).fetchone()
+
+
+def upsert_profile(email: str, name: str, reports_to_id: int | None) -> sqlite3.Row:
+    """Create-or-update a user by email with no role and no password -
+    used by backend/admin.py and scripts/make_admin.py, where the
+    reporting line is auto-derived from the real M365 manager chain
+    rather than self-declared or CSV-supplied. Deliberately never touches
+    is_admin on conflict (only gets its column default of 0 on INSERT) -
+    an auto-created ancestor profile, or a re-run of an existing one,
+    must never silently strip admin rights from someone who already has
+    them; the only way to grant/revoke is set_admin() below."""
+    with _connect() as conn:
+        conn.execute(
+            """INSERT INTO users (email, name, reports_to_id)
+               VALUES (?, ?, ?)
+               ON CONFLICT(email) DO UPDATE SET
+                 name = excluded.name,
+                 reports_to_id = excluded.reports_to_id""",
+            (email.lower(), name, reports_to_id),
+        )
+        return conn.execute(
+            "SELECT * FROM users WHERE email = ?", (email.lower(),)
+        ).fetchone()
+
+
+def set_admin(email: str, is_admin: bool) -> sqlite3.Row:
+    with _connect() as conn:
+        conn.execute(
+            "UPDATE users SET is_admin = ? WHERE email = ?",
+            (1 if is_admin else 0, email.lower()),
+        )
+        return conn.execute(
+            "SELECT * FROM users WHERE email = ?", (email.lower(),)
+        ).fetchone()
+
+
+def list_all_profiles() -> list[sqlite3.Row]:
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT id, name, email, reports_to_id, is_admin FROM users ORDER BY name"
+        ).fetchall()
+
+
+def update_profile(user_id: int, name: str, reports_to_id: int | None) -> sqlite3.Row:
+    """Admin edit of an existing profile - backend/admin.py's PATCH
+    endpoint. Unlike upsert_profile, this never creates a row (the id must
+    already exist) and never touches is_admin - that's set_admin's job
+    alone, kept separate so an unrelated edit can never accidentally grant
+    or strip admin rights."""
+    with _connect() as conn:
+        conn.execute(
+            "UPDATE users SET name = ?, reports_to_id = ? WHERE id = ?",
+            (name, reports_to_id, user_id),
+        )
+        return conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+
+
+def delete_profile(user_id: int):
+    """Removes the account/access only - never touches
+    data/employees/<name>/ or anything in it (see ACCESS-CONTROL.md and
+    backend/admin.py's DELETE /admin/profiles/{id}). Any of the deleted
+    user's own reports become orphans, which is safe by construction -
+    see get_accessible_user_ids's docstring in backend/access_control.py."""
+    with _connect() as conn:
+        conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+
+
+def count_admins() -> int:
+    with _connect() as conn:
+        return conn.execute("SELECT COUNT(*) c FROM users WHERE is_admin = 1").fetchone()["c"]
 
 
 def set_role(user_id: int, role: str, reports_to_id: int | None) -> sqlite3.Row:
@@ -102,14 +196,6 @@ def set_role(user_id: int, role: str, reports_to_id: int | None) -> sqlite3.Row:
             (role, reports_to_id, user_id),
         )
         return conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
-
-
-def list_users_by_role(role: str) -> list[sqlite3.Row]:
-    with _connect() as conn:
-        return conn.execute(
-            "SELECT id, name, email, reports_to_id FROM users WHERE role = ? ORDER BY name",
-            (role,),
-        ).fetchall()
 
 
 def list_direct_reports(user_ids: list[int]) -> list[int]:

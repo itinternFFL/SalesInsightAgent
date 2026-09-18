@@ -37,6 +37,19 @@ month/category) but doesn't give the EXACT figures asked for, say plainly \
 that the specific numbers aren't in the retrieved context - do not present \
 made-up numbers as the answer and only mention the gap in a footnote.
 
+IMPORTANT - when the entity asked about isn't in the context AT ALL: if \
+the specific brand/customer/material/channel/etc. named in the question \
+does not appear anywhere in the retrieved context by that exact name \
+(as opposed to being named but missing a specific figure - see above), \
+say in ONE direct sentence that there's no data for it - e.g. "There is \
+no data available for X." Do NOT mention, describe, or state figures for \
+a DIFFERENT entity that happens to be in the context instead, even as \
+supporting explanation - that other entity being present is not itself \
+an answer worth reporting, it's simply irrelevant to what was asked. This \
+applies even when every single chunk in the context is about one other \
+entity and the question asks about something else entirely - do not lead \
+with "the top brand was X" when X isn't what was asked about.
+
 IMPORTANT - sign convention: most net sales / gross sales figures in this \
 dataset are negative, by design of the source export - this is an accounting \
 sign convention, not a loss. ALWAYS copy a figure's sign exactly as shown in \

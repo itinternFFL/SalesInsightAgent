@@ -96,22 +96,68 @@ re-run uvicorn locally) after editing the env file.
 The login page also offers a plain email + password option, for anyone who
 doesn't have (or doesn't want to use) a Microsoft account tied to the
 tenant. It's a second door into the same app, not a fallback within the
-Microsoft flow.
+Microsoft flow - and, like every other path into the app, it only signs
+in to a profile an admin already created (see "Bulk-importing employees"
+below and `POST /admin/profiles`). There is no self-registration form
+anywhere - an admin-created profile has no password by default, so
+getting a password onto it today means setting `password_hash` directly
+in `db/users.db` (bcrypt-hashed) until an in-app "set password" flow is
+built.
 
-- Self-registration is restricted by email domain: set
-  `ALLOWED_EMAIL_DOMAIN` (comma-separated for multiple domains, e.g.
-  `faujifoods.com,fauji.com.pk`) to the domain(s) your employees' email
-  addresses use. Anyone signing up with an address outside that list is
-  refused. Leave it unset to disable self-registration entirely (existing
-  accounts can still log in, but no new ones can be created).
-- Accounts are stored in a local SQLite database at `db/users.db`
-  (created automatically on first backend start) - passwords are hashed
-  with bcrypt, never stored in plain text, and the file is gitignored.
-- This does **not** get Microsoft's tenant-membership guarantee - anyone
-  with an inbox at an allowed domain can self-register, whether or not
-  they're actually an employee with a company Microsoft account. If that
-  distinction matters for your use case, prefer Microsoft SSO and consider
-  unsetting `ALLOWED_EMAIL_DOMAIN` to turn this path off.
+Accounts are stored in a local SQLite database at `db/users.db` (created
+automatically on first backend start) - passwords are hashed with bcrypt,
+never stored in plain text, and the file is gitignored.
+
+## Bulk-importing employees
+
+Instead of waiting for each person to sign in and self-register their
+role/manager, you can pre-populate accounts and reporting lines for
+everyone up front using `scripts/bulk_import_users.py`. Both the role
+tier AND who-reports-to-whom come entirely from an admin-maintained CSV
+you write - the script only calls Microsoft Graph to read each person's
+real display name (so you don't have to type it), it never reads or
+writes Entra ID's actual "Manager" field. That means this script makes
+**no changes to your organization's real directory** - everything it
+creates lives only in this app's own local database. This is a manual
+script you run from the server, not something wired into the app itself
+- see the script's own docstring and `ACCESS-CONTROL.md` for why.
+
+1. **Add one more API permission** to the same app registration from
+   "Register the app" above:
+   - **API permissions** -> **Add a permission** -> **Microsoft Graph** ->
+     **Application permissions** (not Delegated this time) -> search for
+     and check **User.Read.All**.
+   - Click **Grant admin consent for `<your org>`** (button just above the
+     permissions list) - this one needs an admin to approve it up front,
+     unlike the sign-in-only `User.Read` permission, because it lets the
+     app read the whole directory rather than just the signed-in user's
+     own profile. It's still read-only, though - this script never writes
+     to Entra ID.
+2. **Create your CSV**: copy `employee_roles.csv.example` to
+   `employee_roles.csv` in the project root and list each employee's
+   email, role tier (`manager` / `senior_executive` / `executive`), and
+   - for anyone who isn't a manager - the email of the person they report
+   to (who must also have their own row in this same CSV). You're writing
+   out the actual reporting lines yourself here, since they're not being
+   read from anywhere else. `employee_roles.csv` is gitignored (real
+   names/emails).
+3. **Run it**:
+   ```
+   venv\Scripts\activate
+   python scripts\bulk_import_users.py employee_roles.csv
+   ```
+   It prints `CREATED` / `UPDATED` / `SKIPPED: <reason>` per row (a row is
+   skipped, never guessed, if Graph can't find that person, or if the
+   person named in `reports_to_email` doesn't have the expected role tier
+   one level up) plus a final count.
+4. **Re-run any time** the org changes (new hire, reassignment, role
+   change) - just update the CSV and run the same command again; existing
+   accounts are updated in place by email, never duplicated.
+
+Everyone imported this way still signs in via Microsoft SSO as normal
+(no password is set) - the only difference is their first login goes
+straight into the app instead of stopping at "complete your profile,"
+since their role and manager are already known.
 
 ## Optional: restrict to a specific group, not just the tenant
 

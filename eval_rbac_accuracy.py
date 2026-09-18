@@ -66,17 +66,20 @@ def number_present(text, expected, tol=0.01):
 
 
 def build_employee_profiles(df):
-    """id -> {"name", "role", "own_brand", "own_total"} for every user
-    with a role set and at least one file in their own
-    data/employees/<name>/ folder. own_brand is whichever brand has the
-    largest-magnitude total among their own uploaded rows (their most
-    prominent one, if they have more than one) - a concrete, checkable
-    entity per person, computed straight from their own folder's data,
-    not from anything the app's RBAC layer decided."""
+    """id -> {"name", "own_brand", "own_total"} for every user with at
+    least one file in their own data/employees/<name>/ folder. own_brand
+    is whichever brand has the largest-magnitude total among their own
+    uploaded rows (their most prominent one, if they have more than one)
+    - a concrete, checkable entity per person, computed straight from
+    their own folder's data, not from anything the app's RBAC layer
+    decided.
+
+    Every user row is a candidate - access is now arbitrary-depth, driven
+    entirely by reports_to_id (see ACCESS-CONTROL.md), with no role field
+    to filter on; anyone with no uploaded data of their own is naturally
+    skipped a few lines down instead."""
     with db._connect() as conn:
-        users = [dict(r) for r in conn.execute(
-            "SELECT id, name, role FROM users WHERE role IS NOT NULL"
-        ).fetchall()]
+        users = [dict(r) for r in conn.execute("SELECT id, name FROM users").fetchall()]
 
     profiles = {}
     for user in users:
@@ -93,7 +96,6 @@ def build_employee_profiles(df):
         own_brand = brand_totals.abs().idxmax()
         profiles[user["id"]] = {
             "name": user["name"],
-            "role": user["role"],
             "own_brand": own_brand,
             "own_total": float(brand_totals[own_brand]),
         }

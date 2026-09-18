@@ -1,5 +1,4 @@
 import { useState } from "react";
-import RoleFields from "./RoleFields.jsx";
 
 const API_BASE = import.meta.env.VITE_API_BASE || "";
 
@@ -7,6 +6,7 @@ const ERROR_MESSAGES = {
   denied: "Sign-in was cancelled or denied.",
   wrong_tenant: "Access restricted to company employees.",
   expired: "Your sign-in attempt expired. Please try again.",
+  no_profile: "Your account hasn't been set up yet - ask your admin for access.",
 };
 
 // Microsoft's four-color logo mark, per their sign-in button guidelines.
@@ -21,6 +21,9 @@ function MicrosoftLogo() {
   );
 }
 
+// No self-registration - every profile is created by an admin, linked to a
+// real Microsoft 365 account (see backend/admin.py, ACCESS-CONTROL.md).
+// The password form here only signs in to an account that already exists.
 export default function Login() {
   const params = new URLSearchParams(window.location.search);
   const errorCode = params.get("login_error");
@@ -28,12 +31,8 @@ export default function Login() {
     ? ERROR_MESSAGES[errorCode] || "Sign-in failed. Please try again."
     : null;
 
-  const [mode, setMode] = useState("login"); // "login" | "register"
-  const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [role, setRole] = useState("");
-  const [reportsToId, setReportsToId] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState(null);
 
@@ -46,16 +45,11 @@ export default function Login() {
     setFormError(null);
     setSubmitting(true);
     try {
-      const path = mode === "register" ? "/auth/register" : "/auth/login-password";
-      const body =
-        mode === "register"
-          ? { name, email, password, role, reports_to_id: reportsToId ? Number(reportsToId) : null }
-          : { email, password };
-      const res = await fetch(`${API_BASE}${path}`, {
+      const res = await fetch(`${API_BASE}/auth/login-password`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify(body),
+        body: JSON.stringify({ email, password }),
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
@@ -66,13 +60,6 @@ export default function Login() {
       setFormError(err.message);
       setSubmitting(false);
     }
-  }
-
-  function toggleMode() {
-    setMode((m) => (m === "login" ? "register" : "login"));
-    setFormError(null);
-    setRole("");
-    setReportsToId("");
   }
 
   return (
@@ -99,24 +86,6 @@ export default function Login() {
         </div>
 
         <form className="login-form" onSubmit={handleSubmit}>
-          {mode === "register" && (
-            <>
-              <input
-                type="text"
-                placeholder="Full name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                required
-                className="login-input"
-              />
-              <RoleFields
-                role={role}
-                setRole={setRole}
-                reportsToId={reportsToId}
-                setReportsToId={setReportsToId}
-              />
-            </>
-          )}
           <input
             type="email"
             placeholder="Work email"
@@ -134,28 +103,12 @@ export default function Login() {
             minLength={8}
             className="login-input"
           />
-          <button
-            type="submit"
-            className="login-submit-btn"
-            disabled={submitting || (mode === "register" && !role)}
-          >
-            {submitting
-              ? mode === "register"
-                ? "Creating account…"
-                : "Signing in…"
-              : mode === "register"
-              ? "Create account"
-              : "Sign in"}
+          <button type="submit" className="login-submit-btn" disabled={submitting}>
+            {submitting ? "Signing in…" : "Sign in"}
           </button>
         </form>
 
         {formError && <div className="login-error">{formError}</div>}
-
-        <button type="button" className="login-toggle-mode" onClick={toggleMode}>
-          {mode === "register"
-            ? "Already have an account? Sign in"
-            : "New here? Create an account"}
-        </button>
       </div>
     </div>
   );

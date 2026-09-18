@@ -16,6 +16,11 @@ get_current_user() re-reads the full row from the database on every
 request, so a role or reporting-line change (or an account deletion) is
 reflected on the very next request, from any device with a live session -
 see ACCESS-CONTROL.md.
+
+A successful Microsoft sign-in does NOT by itself grant access to this
+app: callback() only starts a session for an email that already has a
+profile (created by an admin - backend/admin.py, or the bootstrap script
+scripts/make_admin.py). No self-service account creation.
 """
 
 import os
@@ -24,7 +29,7 @@ import msal
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
-from backend.db import get_or_create_sso_user, get_user_by_id
+from backend.db import get_user_by_email, get_user_by_id
 
 MS_CLIENT_ID = os.environ.get("MS_CLIENT_ID")
 MS_CLIENT_SECRET = os.environ.get("MS_CLIENT_SECRET")
@@ -83,8 +88,12 @@ def callback(request: Request):
         return _login_error_redirect("wrong_tenant")
 
     email = claims.get("preferred_username") or claims.get("email")
-    name = claims.get("name") or email
-    user_row = get_or_create_sso_user(email, name)
+    user_row = get_user_by_email(email)
+    if user_row is None:
+        # No self-service account creation - a profile must already exist,
+        # created by an admin (backend/admin.py) or the bootstrap script
+        # (scripts/make_admin.py). See ACCESS-CONTROL.md.
+        return _login_error_redirect("no_profile")
     request.session["user"] = {"id": user_row["id"]}
     return RedirectResponse(FRONTEND_URL)
 
