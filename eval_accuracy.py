@@ -1,4 +1,4 @@
-"""Accuracy evaluation for the Sales Insight Agent.
+"""Accuracy evaluation for Fauji Food Vertical AI Brain.
 
 Runs a diverse sample of questions against the live agent pipeline and
 grades each answer against ground truth computed independently via pandas

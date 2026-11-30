@@ -1,7 +1,9 @@
-# Sales Insight Agent (RAG)
+# Fauji Food Vertical AI Brain
 
-Ask natural-language questions about the FMO monthly sales reports in
-`data/` and get answers grounded in real pandas-computed numbers.
+Ask natural-language questions about any uploaded file in `data/` - sales
+reports, finance sheets, HR policies, contracts, anything - and get
+answers grounded in the real content: exact pandas-computed totals for
+tabular data, cited excerpts for documents.
 
 Runs **entirely locally and free** — no API keys, no cloud calls, no data
 leaving this machine. It uses a local embedding model (sentence-transformers)

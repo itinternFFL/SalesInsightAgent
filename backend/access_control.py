@@ -91,14 +91,23 @@ def get_accessible_filenames(user_row, data_dir: Path) -> set[str]:
     accessible_user_ids = get_accessible_user_ids(user_row)
     accessible: set[str] = set()
 
+    # Every format the unified ingestion pipeline (src/generic_index.py)
+    # can read - sales/finance/any spreadsheet, PDF, Word, or plain text.
+    # Previously only .xlsx was globbed here, which silently excluded any
+    # uploaded PDF/Word/text file from every user's RBAC scope (and thus
+    # from chat) even though it was correctly parsed - fixed alongside
+    # adding general document support, since it's the same class of bug.
+    extensions = ("xlsx", "pdf", "docx", "txt")
+
     # Legacy/unattributed data (predates per-employee folders): visible
     # only to whoever is at the top of their own branch (no manager above
     # them - the role-agnostic equivalent of the old "manager" tier, the
     # broadest legitimate visibility) rather than everyone or no one - see
     # ACCESS-CONTROL.md's "Unattributed data" section.
     if user_row["reports_to_id"] is None:
-        for path in data_dir.glob("*.xlsx"):
-            accessible.add(path.name)
+        for ext in extensions:
+            for path in data_dir.glob(f"*.{ext}"):
+                accessible.add(path.name)
 
     # Employee-owned files: whatever's actually sitting in each accessible
     # person's own folder, read fresh every call - no separate ownership
@@ -110,8 +119,35 @@ def get_accessible_filenames(user_row, data_dir: Path) -> set[str]:
             continue  # deleted since the hierarchy walk read them
         member_folder = employees_root / employee_folder_name(member_row)
         if member_folder.is_dir():
-            for path in member_folder.glob("*.xlsx"):
-                accessible.add(path.name)
+            for ext in extensions:
+                for path in member_folder.glob(f"*.{ext}"):
+                    accessible.add(path.name)
+
+    return accessible
+
+
+def get_accessible_doc_paths(user_row, docs_dir: Path) -> set[Path]:
+    """The general-document counterpart to get_accessible_filenames() -
+    see backend/documents.py and this phase's plan file. Returns full
+    paths, not just filenames: unlike sales rows (which all live in one
+    master_df filtered by source_file), each document is read and chunked
+    independently, so backend/main.py's chat wiring needs the actual
+    paths to read bytes from, not a name to filter a shared table by.
+    No legacy/unattributed concept here - documents/ is a brand-new tree
+    with nothing pre-existing at its top level."""
+    accessible_user_ids = get_accessible_user_ids(user_row)
+    accessible: set[Path] = set()
+    employees_root = docs_dir / "employees"
+    extensions = ("pdf", "docx", "xlsx", "txt")
+
+    for uid in accessible_user_ids:
+        member_row = get_user_by_id(uid)
+        if member_row is None:
+            continue
+        member_folder = employees_root / employee_folder_name(member_row)
+        if member_folder.is_dir():
+            for ext in extensions:
+                accessible.update(member_folder.glob(f"*.{ext}"))
 
     return accessible
 

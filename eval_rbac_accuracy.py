@@ -1,4 +1,4 @@
-"""RBAC scoping accuracy evaluation for the Sales Insight Agent.
+"""RBAC scoping accuracy evaluation for Fauji Food Vertical AI Brain.
 
 Different from eval_accuracy.py (which checks whether the agent gives the
 right NUMBERS for general questions). This script checks whether access

@@ -1,4 +1,4 @@
-# Deploying the Sales Insight Agent
+# Deploying Fauji Food Vertical AI Brain
 
 Architecture: the React frontend deploys to **Vercel** (a real public URL,
 free, in minutes). The FastAPI + Ollama backend needs an always-on server

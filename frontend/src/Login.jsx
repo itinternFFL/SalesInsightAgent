@@ -71,7 +71,7 @@ export default function Login() {
       </div>
 
       <div className="login-card">
-        <h1 className="title login-title">Sales Insight Agent</h1>
+        <h1 className="title login-title">Fauji Food Vertical AI Brain</h1>
         <p className="login-subtitle">Sign in with your company account to continue.</p>
 
         <button className="ms-signin-btn" onClick={handleSignIn}>

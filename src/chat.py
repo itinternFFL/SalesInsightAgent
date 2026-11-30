@@ -30,7 +30,7 @@ def main():
 
     index_df = get_index()
 
-    print("\nSales Insight Agent — ask a question about the FMO sales reports.")
+    print("\nFauji Food Vertical AI Brain — ask a question about any uploaded file.")
     print("Type 'exit' or 'quit' to stop.\n")
 
     while True:

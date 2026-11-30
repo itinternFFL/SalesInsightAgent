@@ -126,6 +126,126 @@
   align-items: center;
 }
 
+.chat-shell {
+  width: 100%;
+  flex: 1;
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  min-width: 0;
+}
+
+.chat-history-sidebar {
+  flex: none;
+  width: 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 20px 12px;
+  border-right: 1px solid var(--color-border);
+}
+
+.chat-history-new {
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.chat-history-new:hover {
+  color: var(--color-accent-strong);
+  border-color: var(--color-accent);
+}
+
+.chat-history-list {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-y: auto;
+}
+
+.chat-history-empty {
+  font-size: 13px;
+  color: var(--color-text-muted);
+  padding: 8px 4px;
+}
+
+.chat-history-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  color: var(--color-text-muted);
+}
+
+.chat-history-item:hover {
+  background: var(--color-surface);
+}
+
+.chat-history-item.active {
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
+.chat-history-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-history-rename-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  padding: 2px 4px;
+  border-radius: 6px;
+  border: 1px solid var(--color-accent);
+  background: var(--color-surface-solid);
+  color: var(--color-text);
+}
+
+.chat-history-actions {
+  flex: none;
+  display: none;
+  gap: 4px;
+}
+
+.chat-history-item:hover .chat-history-actions {
+  display: flex;
+}
+
+.chat-history-action-btn {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+.chat-history-action-btn:hover {
+  color: var(--color-accent-strong);
+  background: var(--color-border);
+}
+
 :root {
   --nav-rail-width: 64px;
   --nav-rail-width-expanded: 220px;
@@ -957,4 +1077,114 @@
   font-size: 13px;
   color: #b91c1c;
   margin-top: 8px;
+}
+
+.data-file-metadata {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.45);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 100;
+}
+
+.modal-card {
+  width: 100%;
+  max-width: 440px;
+  max-height: 90vh;
+  overflow-y: auto;
+  background: var(--color-surface-solid);
+  border-radius: 16px;
+  box-shadow: var(--shadow-lift);
+  padding: 24px;
+}
+
+.modal-title {
+  margin: 0 0 6px;
+  font-size: 17px;
+  font-weight: 650;
+  color: var(--color-text);
+  word-break: break-word;
+}
+
+.modal-subtitle {
+  margin: 0 0 18px;
+  font-size: 13px;
+  color: var(--color-text-muted);
+}
+
+.modal-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 14px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.modal-input,
+.modal-textarea {
+  font: inherit;
+  font-weight: 400;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+  resize: vertical;
+}
+
+.modal-input:focus,
+.modal-textarea:focus {
+  outline: none;
+  border-color: var(--color-accent);
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.modal-btn-secondary {
+  padding: 9px 14px;
+  border-radius: 9px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.modal-btn-secondary:hover {
+  color: var(--color-accent-strong);
+  border-color: var(--color-accent);
+}
+
+.modal-btn-primary {
+  padding: 9px 16px;
+  border-radius: 9px;
+  border: none;
+  background: linear-gradient(100deg, var(--color-accent-strong), var(--color-accent-2));
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.modal-btn-primary:disabled,
+.modal-btn-secondary:disabled {
+  opacity: 0.6;
+  cursor: default;
 }

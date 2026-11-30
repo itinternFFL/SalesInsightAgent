@@ -1,25 +1,29 @@
 import { useEffect, useRef, useState } from "react";
+import UploadDetailsModal from "./UploadDetailsModal.jsx";
 
 const API_BASE = import.meta.env.VITE_API_BASE || "";
 
-function formatRs(n) {
-  return `Rs ${Math.round(n).toLocaleString()}`;
+function formatNumber(n) {
+  return Math.round(n).toLocaleString();
 }
 
-// Per-user data-folder management: own folder gets full management
-// (upload/replace/delete), reportees' folders (and the legacy/unattributed
-// entry, if visible) are read-only - see backend/data_files.py and
-// ACCESS-CONTROL.md. The "your accessible dataset" summary at the top is
-// the same info the old right-side "Dataset" panel showed (GET /api/stats,
-// unchanged), just relocated here now that the app has real pages.
+// Per-user file management - one unified page/folder for everything
+// (sales reports, finance sheets, HR documents, anything): own folder
+// gets full management (upload/delete), reportees' folders (and the
+// legacy/unattributed entry, if visible) are read-only - see
+// backend/data_files.py and ACCESS-CONTROL.md. A file's preview shows
+// its auto-detected metric totals if it's tabular, or a short text
+// excerpt if it's a prose document - whichever src/generic_index.py
+// actually found, not based on file extension.
 export default function DataPage({ onSessionExpired }) {
   const [stats, setStats] = useState(null);
   const [scope, setScope] = useState(null);
   const [selectedId, setSelectedId] = useState(null);
   const [folder, setFolder] = useState(null); // {can_edit, files}
-  const [pendingUpload, setPendingUpload] = useState(null); // {message, actions, upload_id}
   const [banner, setBanner] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [pendingFile, setPendingFile] = useState(null);
+  const [categories, setCategories] = useState([]);
   const fileInputRef = useRef(null);
 
   function checkAuth(res) {
@@ -55,21 +59,32 @@ export default function DataPage({ onSessionExpired }) {
       .catch(() => setFolder(null));
   }
 
+  function loadCategories() {
+    fetch(`${API_BASE}/api/data/categories`, { credentials: "include" })
+      .then((res) => (res.ok ? res.json() : Promise.reject()))
+      .then(setCategories)
+      .catch(() => {});
+  }
+
   useEffect(() => {
     loadStats();
     loadScope();
+    loadCategories();
   }, []);
 
   useEffect(() => {
     loadFolder(selectedId);
   }, [selectedId]);
 
-  async function handleUpload(file) {
+  async function handleUpload(file, details) {
     setBusy(true);
     setBanner(null);
     try {
       const formData = new FormData();
       formData.append("file", file);
+      if (details?.description) formData.append("description", details.description);
+      if (details?.period) formData.append("period", details.period);
+      if (details?.category) formData.append("category", details.category);
       const res = await fetch(`${API_BASE}/api/upload`, {
         method: "POST",
         credentials: "include",
@@ -78,11 +93,10 @@ export default function DataPage({ onSessionExpired }) {
       checkAuth(res);
       const data = await res.json();
       if (data.status === "saved") {
-        setBanner({ kind: "ok", text: "File saved." });
+        setBanner({ kind: "ok", text: data.summary || "File saved." });
         loadFolder(selectedId);
         loadStats();
-      } else if (data.status === "needs_confirmation") {
-        setPendingUpload(data);
+        if (details?.category) loadCategories();
       } else {
         setBanner({ kind: "error", text: data.message || "Upload failed." });
       }
@@ -93,29 +107,10 @@ export default function DataPage({ onSessionExpired }) {
     }
   }
 
-  async function resolvePendingUpload(action) {
-    if (!pendingUpload) return;
-    setBusy(true);
-    try {
-      const res = await fetch(`${API_BASE}/api/upload/resolve`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ upload_id: pendingUpload.upload_id, action }),
-      });
-      checkAuth(res);
-      const data = await res.json();
-      setBanner({ kind: data.status === "saved" ? "ok" : "error", text: data.summary || data.message });
-      if (data.status === "saved") {
-        loadFolder(selectedId);
-        loadStats();
-      }
-    } catch (err) {
-      setBanner({ kind: "error", text: err.message || "Could not resolve the upload." });
-    } finally {
-      setPendingUpload(null);
-      setBusy(false);
-    }
+  function confirmPendingUpload(details) {
+    const file = pendingFile;
+    setPendingFile(null);
+    if (file) handleUpload(file, details);
   }
 
   async function handleDelete(filename) {
@@ -141,15 +136,11 @@ export default function DataPage({ onSessionExpired }) {
   function handleFileInputChange(e) {
     const file = e.target.files?.[0];
     e.target.value = "";
-    if (file) handleUpload(file);
+    if (file) setPendingFile(file);
   }
 
   const own = scope?.find((s) => s.can_edit) || null;
   const team = scope?.filter((s) => !s.can_edit) || [];
-  const range =
-    stats && stats.months.length > 0
-      ? `${stats.months[0]} to ${stats.months[stats.months.length - 1]}`
-      : "";
 
   return (
     <div className="content-page">
@@ -161,16 +152,12 @@ export default function DataPage({ onSessionExpired }) {
         {stats && (
           <div className="data-summary-card">
             <div className="sidebar-stat">
-              <span className="sidebar-stat-label">Transactions</span>
-              <span className="sidebar-stat-value">{stats.rows.toLocaleString()}</span>
+              <span className="sidebar-stat-label">Files</span>
+              <span className="sidebar-stat-value">{stats.files.toLocaleString()}</span>
             </div>
             <div className="sidebar-stat">
-              <span className="sidebar-stat-label">Date range</span>
-              <span className="sidebar-stat-value">{range}</span>
-            </div>
-            <div className="sidebar-stat">
-              <span className="sidebar-stat-label">Categories</span>
-              <span className="sidebar-stat-value">{stats.categories.join(", ")}</span>
+              <span className="sidebar-stat-label">Chunks</span>
+              <span className="sidebar-stat-value">{stats.chunks.toLocaleString()}</span>
             </div>
             <div className="sidebar-stat">
               <span className="sidebar-stat-label">Model</span>
@@ -214,7 +201,7 @@ export default function DataPage({ onSessionExpired }) {
                 <input
                   type="file"
                   ref={fileInputRef}
-                  accept=".xlsx,.pdf,.docx"
+                  accept=".xlsx,.pdf,.docx,.txt"
                   onChange={handleFileInputChange}
                   hidden
                 />
@@ -224,30 +211,12 @@ export default function DataPage({ onSessionExpired }) {
                   onClick={() => fileInputRef.current?.click()}
                   disabled={busy}
                 >
-                  Upload report
+                  Upload file
                 </button>
               </div>
             )}
 
             {banner && <div className={banner.kind === "ok" ? "admin-result" : "login-error"}>{banner.text}</div>}
-
-            {pendingUpload && (
-              <div className="admin-result">
-                <p>{pendingUpload.message}</p>
-                <div className="message-actions">
-                  {pendingUpload.actions.map((a) => (
-                    <button
-                      key={a.value}
-                      className="message-action-btn"
-                      onClick={() => resolvePendingUpload(a.value)}
-                      disabled={busy}
-                    >
-                      {a.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
 
             {folder === null ? (
               <p className="sidebar-empty">Loading...</p>
@@ -258,22 +227,46 @@ export default function DataPage({ onSessionExpired }) {
                 <thead>
                   <tr>
                     <th>File</th>
-                    <th>Month</th>
-                    <th>Sheets</th>
+                    <th>Preview</th>
                     {folder.can_edit && <th></th>}
                   </tr>
                 </thead>
                 <tbody>
                   {folder.files.map((f) => (
                     <tr key={f.filename}>
-                      <td>{f.filename}</td>
-                      <td>{f.month || "-"}</td>
                       <td>
-                        {f.sheets.map((s) => (
-                          <div key={s.name}>
-                            {s.name}: {s.rows.toLocaleString()} rows, {formatRs(s.net_sale_total)}
+                        {f.filename}
+                        {f.metadata && (
+                          <div className="data-file-metadata">
+                            {f.metadata.category && (
+                              <div>
+                                <strong>Category:</strong> {f.metadata.category}
+                              </div>
+                            )}
+                            {f.metadata.period && (
+                              <div>
+                                <strong>Period:</strong> {f.metadata.period}
+                              </div>
+                            )}
+                            {f.metadata.description && <div>{f.metadata.description}</div>}
                           </div>
-                        ))}
+                        )}
+                      </td>
+                      <td>
+                        {f.sheets ? (
+                          f.sheets.map((s) => (
+                            <div key={s.name}>
+                              {s.name}: {s.rows.toLocaleString()} rows
+                              {Object.entries(s.metrics).map(([metric, total]) => (
+                                <div key={metric}>
+                                  &nbsp;&nbsp;{metric}: {formatNumber(total)}
+                                </div>
+                              ))}
+                            </div>
+                          ))
+                        ) : (
+                          <span>{f.preview ? `${f.preview}...` : "-"}</span>
+                        )}
                       </td>
                       {folder.can_edit && (
                         <td>
@@ -294,6 +287,14 @@ export default function DataPage({ onSessionExpired }) {
           </div>
         </div>
       </div>
+
+      <UploadDetailsModal
+        file={pendingFile}
+        busy={busy}
+        categories={categories}
+        onCancel={() => setPendingFile(null)}
+        onConfirm={confirmPendingUpload}
+      />
     </div>
   );
 }

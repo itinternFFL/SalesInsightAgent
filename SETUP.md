@@ -11,7 +11,7 @@ tenant to do this - if you don't have that, your IT admin does.
 1. Go to **entra.microsoft.com** (or **portal.azure.com** -> Microsoft
    Entra ID) and sign in with your organization account.
 2. **App registrations** (left sidebar, under "Manage") -> **New registration**.
-3. Name it something like `Sales Insight Agent`.
+3. Name it something like `Fauji Food Vertical AI Brain`.
 4. Under **Supported account types**, choose **Accounts in this
    organizational directory only (Single tenant)** - this is what
    restricts sign-in to your organization; personal Microsoft accounts and
@@ -165,7 +165,7 @@ The app currently allows anyone in your organization's tenant to sign in.
 To narrow that to specific approved people/groups:
 
 1. In Entra ID, go to **Groups** -> **New group**, create a security
-   group (e.g. "Sales Insight Agent Users"), and add the approved members.
+   group (e.g. "Fauji Food Vertical AI Brain Users"), and add the approved members.
 2. Go to **Enterprise applications** (not "App registrations" - it's a
    different blade) -> find this app -> **Properties** -> set
    **Assignment required?** to **Yes** -> save.

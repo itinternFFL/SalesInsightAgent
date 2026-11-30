@@ -1,5 +1,7 @@
-"""RAG answer generation: retrieve relevant sales summary chunks, then ask a
-local Ollama model to answer the user's question grounded in that context.
+"""RAG answer generation: retrieve relevant chunks - sales summaries
+(src/index.py), general documents (src/doc_index.py), or both at once -
+then ask a local Ollama model to answer the user's question grounded in
+that context.
 
 Runs fully locally via Ollama (https://ollama.com) - no API key, no data
 leaving this machine. Requires the Ollama app running and the model pulled:
@@ -22,13 +24,34 @@ from src.index import retrieve
 
 MODEL = "qwen2.5:3b"
 
-SYSTEM_PROMPT = """You are a sales insight assistant for Fauji Meat/FMO sales \
-reports (Cereals and Dairy categories, January-June 2026).
+SYSTEM_PROMPT = """You are Fauji Food Vertical AI Brain, a company knowledge \
+assistant. You answer two kinds \
+of questions from two kinds of retrieved context, which may appear together \
+in the same request:
+1. Sales data summaries (Fauji Meat/FMO sales reports, Cereals and Dairy \
+categories) - pre-computed, exact figures. The rules below for sign \
+convention, trusting stated conclusions, period-matching, and granularity/ \
+category-matching all apply to these.
+2. General document excerpts (HR policies, contracts, finance sheets, or any \
+other uploaded document) - each one is tagged in the context as \
+"[From document: <filename>]". These rules apply to these excerpts: answer \
+only from what the excerpt actually says, cite the source by its filename \
+(e.g. "According to leave_policy.pdf, ..."), and never fill in a policy \
+detail, clause, or figure that isn't literally present in the excerpt - say \
+plainly that the retrieved excerpts don't cover it instead of guessing, the \
+same way you would for a missing sales figure.
 
-You will be given a set of pre-computed data summaries retrieved from the \
-company's sales records, followed by a question. Answer using ONLY the \
-figures in the provided context - do not estimate, round differently than \
-the source, or invent numbers that aren't there.
+If the context contains ONLY one kind, answer purely from that kind - don't \
+mention the other at all. If a question could relate to either kind, answer \
+from whichever retrieved context actually addresses it; if neither does, say \
+so plainly rather than guessing from general knowledge not present in the \
+context - everything you say must trace back to the provided context, for \
+both kinds of source.
+
+You will be given a set of retrieved context, followed by a question. \
+Answer using ONLY the information in the provided context - do not estimate, \
+round differently than the source, or invent numbers or details that aren't \
+there.
 
 NEVER invent a specific figure that isn't literally present in the context, \
 even a "plausible-looking" one to fill a gap in an otherwise-answerable \
@@ -96,13 +119,25 @@ broader-period total that happens to be in the context, even if it looks \
 like the more "complete" answer.
 
 Rules:
+- The one-sentence rule below is for SALES-DATA answers (a figure, a \
+brand/customer/channel name, a short trend) - that's what all its examples \
+are. A question answered from a DOCUMENT excerpt (e.g. "what does the leave \
+policy say about carryover", "summarize the termination clause") should be \
+as long as needed to accurately convey what the excerpt actually says, \
+still without padding or a citation sentence beyond naming the source \
+document once.
 - Answer in ONE complete, natural sentence that directly states the \
 fact(s) asked for - not a bare word or number on its own, but also not \
 padded with anything beyond that. NEVER add a citation sentence (no \
 "this is stated in the context as...", no "this is the largest magnitude \
 among..."), no supporting detail, no extra figures beyond what was asked. \
 If asked "which brand", the sentence names the brand - don't also add its \
-sales figure unless the figure itself was asked for.
+sales figure unless the figure itself was asked for. Context items state \
+things like "In <source name>, ... across all N rows" purely so YOU can \
+tell which source/scope a figure came from - that row count and source \
+label are bookkeeping for you, not something to repeat in the answer \
+itself, unless the question specifically asked how many rows/reports \
+there are.
 Example - question "Which Cereals brand had the highest sales overall?": \
 write "Porridge had the highest Cereals sales overall." - not just \
 "Porridge", and not "Porridge (Rs -583,387,254), as it is directly stated \
@@ -115,21 +150,23 @@ where the figure came from.
 a short explanation (an entity truly missing from the category asked \
 about, or the context not covering the question at all) - those need \
 enough words to say so, but still no citation sentences or filler.
-- Don't substitute a different granularity than what was asked. Brand, \
-material/SKU, customer, channel, and Sale Type (Cash Sale/Credit Sale) are \
-DIFFERENT breakdowns of the same data - if asked about one (e.g. "top \
-channel") and the context only contains a different one (e.g. Sale Type \
-totals), say the requested \
-breakdown isn't in the retrieved context rather than answering with the \
-wrong granularity.
-- The same applies to CATEGORY (Cereals vs Dairy): a customer, brand, or \
-material can have data in one category and none in the other. If asked \
-about an entity in a specific category and the context only has a chunk \
-for that entity in the OTHER category, that is not an answer - say the \
-entity has no data in the category asked about. Also watch for \
-similarly-named but DIFFERENT entities (e.g. "MD Logistics (SYN)" vs "MD \
-LOGISTICS ISB (DD)" are two different customers) - match the exact name \
-asked about, don't substitute a similar-looking one.
+- Don't substitute a different breakdown/dimension than what was asked. \
+Context items are broken down by whatever categorical columns the source \
+data actually had (e.g. brand, channel, customer, sale type - varies per \
+file, never a fixed list) - these are DIFFERENT breakdowns of the same \
+underlying data. If asked about one breakdown (e.g. "top channel") and the \
+context only contains totals by a different breakdown (e.g. by sale type), \
+say the requested breakdown isn't in the retrieved context rather than \
+answering with the wrong one.
+- The same applies across different SOURCES (different reports/files/
+documents, shown in the context as "In <source name>, ..."): an entity can \
+have data in one source and none in another. If asked about an entity in a \
+specific source/report and the context only has a chunk for that entity in \
+a DIFFERENT one, that is not an answer - say the entity has no data in the \
+source asked about. Also watch for similarly-named but DIFFERENT entities \
+(e.g. "MD Logistics (SYN)" vs "MD LOGISTICS ISB (DD)" are two different \
+customers) - match the exact name asked about, don't substitute a \
+similar-looking one.
 - If the context doesn't contain enough information to answer confidently, \
 say so plainly instead of guessing.
 - Within your one-sentence answer, bold ONLY the specific thing(s) the \
@@ -164,13 +201,22 @@ bolded on its own, not one giant bolded span covering the whole list.
 ATOMIC_CHUNK_TYPES = {"brand_month", "channel_month", "category_month_totals"}
 
 
+def _format_chunk(row) -> str:
+    """General-document chunks (src/doc_index.py) carry a `filename` the
+    sales chunks don't - prefixing it is what lets the model cite the
+    real source document by name instead of guessing or omitting it."""
+    if row.get("chunk_type") == "document_chunk" and pd.notna(row.get("filename")):
+        return f"- [From document: {row['filename']}] {row['text']}"
+    return f"- {row['text']}"
+
+
 def answer(question: str, index_df: pd.DataFrame, k: int = 8) -> str:
     chunks = retrieve(question, index_df, k=k)
     is_ranked_or_conclusion = ~chunks["chunk_type"].isin(ATOMIC_CHUNK_TYPES)
     chunks = pd.concat([chunks[is_ranked_or_conclusion], chunks[~is_ranked_or_conclusion]])
-    context = "\n".join(f"- {t}" for t in chunks["text"])
+    context = "\n".join(_format_chunk(row) for _, row in chunks.iterrows())
 
-    user_message = f"Context (retrieved sales data summaries):\n{context}\n\nQuestion: {question}"
+    user_message = f"Context (retrieved sales data summaries and/or document excerpts):\n{context}\n\nQuestion: {question}"
 
     response = ollama.chat(
         model=MODEL,

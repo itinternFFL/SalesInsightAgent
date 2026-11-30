@@ -14,6 +14,10 @@ data/
 test_uploads/
 scratch/
 
+# Real uploaded HR/contract/finance documents (backend/documents.py) -
+# same reasoning as data/ above.
+documents/
+
 # Local secrets/config and this coding tool's own session files - never
 # part of the project itself.
 .env

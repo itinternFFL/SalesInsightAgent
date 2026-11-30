@@ -39,6 +39,39 @@ def init_db():
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS file_metadata (
+                filename TEXT PRIMARY KEY,
+                description TEXT,
+                period TEXT,
+                category TEXT,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS conversations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id),
+                title TEXT NOT NULL DEFAULT 'New chat',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS chat_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                conversation_id INTEGER NOT NULL REFERENCES conversations(id),
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
         # Upgrade path for a users.db created before is_admin existed -
         # CREATE TABLE IF NOT EXISTS won't add it to an already-existing
         # table. Harmless to re-run - the second+ call always hits the
@@ -242,3 +275,117 @@ def list_file_uploads() -> dict[str, int | None]:
     with _connect() as conn:
         rows = conn.execute("SELECT filename, uploaded_by_id FROM file_uploads").fetchall()
         return {r["filename"]: r["uploaded_by_id"] for r in rows}
+
+
+# --- file metadata (optional, user-supplied at upload) ------------------
+
+
+def set_file_metadata(
+    filename: str, description: str | None, period: str | None, category: str | None
+):
+    """Upsert - called once at upload time. All three fields are optional;
+    src/generic_index.py folds whichever ones are present into the actual
+    chunk text the LLM retrieves from, so a user can correct what
+    automatic detection gets wrong (period) or add context no column name
+    could ever carry (description, category)."""
+    with _connect() as conn:
+        conn.execute(
+            """INSERT INTO file_metadata (filename, description, period, category)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT(filename) DO UPDATE SET
+                 description = excluded.description,
+                 period = excluded.period,
+                 category = excluded.category,
+                 updated_at = CURRENT_TIMESTAMP""",
+            (filename, description, period, category),
+        )
+
+
+def get_file_metadata(filename: str) -> sqlite3.Row | None:
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT * FROM file_metadata WHERE filename = ?", (filename,)
+        ).fetchone()
+
+
+def get_all_file_metadata() -> dict[str, sqlite3.Row]:
+    """filename -> its metadata row - used by src/generic_index.py to look
+    up every accessible file's metadata in one query rather than one round
+    trip per file."""
+    with _connect() as conn:
+        rows = conn.execute("SELECT * FROM file_metadata").fetchall()
+        return {r["filename"]: r for r in rows}
+
+
+def delete_file_metadata(filename: str):
+    with _connect() as conn:
+        conn.execute("DELETE FROM file_metadata WHERE filename = ?", (filename,))
+
+
+# --- chat history (per-user, multiple named conversations) -------------
+
+
+def create_conversation(user_id: int, title: str = "New chat") -> sqlite3.Row:
+    with _connect() as conn:
+        cur = conn.execute(
+            "INSERT INTO conversations (user_id, title) VALUES (?, ?)",
+            (user_id, title),
+        )
+        return conn.execute(
+            "SELECT * FROM conversations WHERE id = ?", (cur.lastrowid,)
+        ).fetchone()
+
+
+def list_conversations(user_id: int) -> list[sqlite3.Row]:
+    """Own conversations only - the caller passes their own id, never
+    another user's, so this is the actual enforcement point, not just
+    something the UI happens to hide."""
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT * FROM conversations WHERE user_id = ? ORDER BY updated_at DESC",
+            (user_id,),
+        ).fetchall()
+
+
+def get_conversation(conversation_id: int) -> sqlite3.Row | None:
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT * FROM conversations WHERE id = ?", (conversation_id,)
+        ).fetchone()
+
+
+def rename_conversation(conversation_id: int, title: str) -> sqlite3.Row:
+    with _connect() as conn:
+        conn.execute(
+            "UPDATE conversations SET title = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (title, conversation_id),
+        )
+        return conn.execute(
+            "SELECT * FROM conversations WHERE id = ?", (conversation_id,)
+        ).fetchone()
+
+
+def delete_conversation(conversation_id: int):
+    with _connect() as conn:
+        conn.execute("DELETE FROM chat_messages WHERE conversation_id = ?", (conversation_id,))
+        conn.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,))
+
+
+def add_message(conversation_id: int, role: str, content: str):
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO chat_messages (conversation_id, role, content) VALUES (?, ?, ?)",
+            (conversation_id, role, content),
+        )
+        conn.execute(
+            "UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (conversation_id,),
+        )
+
+
+def get_messages(conversation_id: int) -> list[sqlite3.Row]:
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT * FROM chat_messages WHERE conversation_id = ? ORDER BY id ASC",
+            (conversation_id,),
+        ).fetchall()

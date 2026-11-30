@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import UploadDetailsModal from "./UploadDetailsModal.jsx";
 
 const API_BASE = import.meta.env.VITE_API_BASE || "";
 
@@ -21,24 +22,11 @@ function renderWithBold(text) {
   });
 }
 
-function Message({ role, content, actions, resolved, onAction }) {
+function Message({ role, content }) {
   return (
     <div className={`message ${role}`}>
       <div className="message-label">{role === "user" ? "You" : "Agent"}</div>
       <div className="message-bubble">{renderWithBold(content)}</div>
-      {actions && !resolved && (
-        <div className="message-actions">
-          {actions.map((a) => (
-            <button
-              key={a.value}
-              className="message-action-btn"
-              onClick={() => onAction(a.value)}
-            >
-              {a.label}
-            </button>
-          ))}
-        </div>
-      )}
     </div>
   );
 }
@@ -69,6 +57,12 @@ export default function ChatView({ onSessionExpired }) {
   const [suggestionIndex, setSuggestionIndex] = useState(0);
   const [uploading, setUploading] = useState(false);
   const [dragActive, setDragActive] = useState(false);
+  const [conversations, setConversations] = useState([]);
+  const [activeId, setActiveId] = useState(null);
+  const [renamingId, setRenamingId] = useState(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [pendingFile, setPendingFile] = useState(null);
+  const [categories, setCategories] = useState([]);
   const bottomRef = useRef(null);
   const fileInputRef = useRef(null);
   const dragCounter = useRef(0);
@@ -76,6 +70,91 @@ export default function ChatView({ onSessionExpired }) {
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, loading, uploading]);
+
+  useEffect(() => {
+    loadConversations();
+    loadCategories();
+  }, []);
+
+  function loadCategories() {
+    fetch(`${API_BASE}/api/data/categories`, { credentials: "include" })
+      .then((res) => (res.ok ? res.json() : Promise.reject()))
+      .then(setCategories)
+      .catch(() => {});
+  }
+
+  async function loadConversations() {
+    try {
+      const res = await fetch(`${API_BASE}/api/conversations`, {
+        credentials: "include",
+      });
+      if (!res.ok) return;
+      setConversations(await res.json());
+    } catch {
+      // Chat history is a convenience, not the critical path - a failed
+      // fetch here shouldn't block asking a question.
+    }
+  }
+
+  async function selectConversation(id) {
+    if (id === activeId) return;
+    setError(null);
+    setActiveId(id);
+    try {
+      const res = await fetch(`${API_BASE}/api/conversations/${id}/messages`, {
+        credentials: "include",
+      });
+      checkAuth(res);
+      const data = await res.json();
+      setMessages(data.map((m) => ({ role: m.role, content: m.content })));
+    } catch (err) {
+      setError(err.message || "Could not load that conversation.");
+    }
+  }
+
+  function startNewChat() {
+    setActiveId(null);
+    setMessages([]);
+    setError(null);
+  }
+
+  async function deleteConversation(id) {
+    try {
+      const res = await fetch(`${API_BASE}/api/conversations/${id}`, {
+        method: "DELETE",
+        credentials: "include",
+      });
+      checkAuth(res);
+      setConversations((prev) => prev.filter((c) => c.id !== id));
+      if (activeId === id) startNewChat();
+    } catch (err) {
+      setError(err.message || "Could not delete that conversation.");
+    }
+  }
+
+  function startRename(conv) {
+    setRenamingId(conv.id);
+    setRenameValue(conv.title);
+  }
+
+  async function commitRename(id) {
+    const title = renameValue.trim();
+    setRenamingId(null);
+    if (!title) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/conversations/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ title }),
+      });
+      checkAuth(res);
+      const updated = await res.json();
+      setConversations((prev) => prev.map((c) => (c.id === id ? updated : c)));
+    } catch (err) {
+      setError(err.message || "Could not rename that conversation.");
+    }
+  }
 
   // Session expired mid-use (e.g. the 8-hour cookie lapsed) - send the user
   // back to the login screen instead of leaving a confusing error banner up.
@@ -97,11 +176,27 @@ export default function ChatView({ onSessionExpired }) {
     setLoading(true);
 
     try {
+      let conversationId = activeId;
+      if (conversationId === null) {
+        const title = trimmed.length > 48 ? `${trimmed.slice(0, 48)}...` : trimmed;
+        const createRes = await fetch(`${API_BASE}/api/conversations`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          body: JSON.stringify({ title }),
+        });
+        checkAuth(createRes);
+        const created = await createRes.json();
+        conversationId = created.id;
+        setActiveId(conversationId);
+        setConversations((prev) => [created, ...prev]);
+      }
+
       const res = await fetch(`${API_BASE}/api/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify({ question: trimmed }),
+        body: JSON.stringify({ question: trimmed, conversation_id: conversationId }),
       });
       checkAuth(res);
       const data = await res.json();
@@ -109,6 +204,12 @@ export default function ChatView({ onSessionExpired }) {
         ...prev,
         { role: "assistant", content: data.answer },
       ]);
+      setConversations((prev) => {
+        const touched = prev.find((c) => c.id === conversationId);
+        if (!touched) return prev;
+        const rest = prev.filter((c) => c.id !== conversationId);
+        return [{ ...touched, updated_at: new Date().toISOString() }, ...rest];
+      });
     } catch (err) {
       setError(err.message || "Something went wrong.");
     } finally {
@@ -116,7 +217,7 @@ export default function ChatView({ onSessionExpired }) {
     }
   }
 
-  async function uploadFile(file) {
+  async function uploadFile(file, details) {
     if (uploading) return;
 
     setError(null);
@@ -129,6 +230,9 @@ export default function ChatView({ onSessionExpired }) {
     try {
       const formData = new FormData();
       formData.append("file", file);
+      if (details?.description) formData.append("description", details.description);
+      if (details?.period) formData.append("period", details.period);
+      if (details?.category) formData.append("category", details.category);
       const res = await fetch(`${API_BASE}/api/upload`, {
         method: "POST",
         credentials: "include",
@@ -137,27 +241,11 @@ export default function ChatView({ onSessionExpired }) {
       checkAuth(res);
       const data = await res.json();
 
-      if (data.status === "saved") {
-        setMessages((prev) => [
-          ...prev,
-          { role: "assistant", content: data.summary },
-        ]);
-      } else if (data.status === "needs_confirmation") {
-        setMessages((prev) => [
-          ...prev,
-          {
-            role: "assistant",
-            content: data.message,
-            actions: data.actions,
-            uploadId: data.upload_id,
-          },
-        ]);
-      } else {
-        setMessages((prev) => [
-          ...prev,
-          { role: "assistant", content: data.message },
-        ]);
-      }
+      setMessages((prev) => [
+        ...prev,
+        { role: "assistant", content: data.summary || data.message },
+      ]);
+      if (details?.category) loadCategories();
     } catch (err) {
       setError(err.message || "Upload failed.");
     } finally {
@@ -165,36 +253,16 @@ export default function ChatView({ onSessionExpired }) {
     }
   }
 
-  async function resolveAction(messageIndex, uploadId, action) {
-    setMessages((prev) =>
-      prev.map((m, i) => (i === messageIndex ? { ...m, resolved: true } : m))
-    );
-    setUploading(true);
-
-    try {
-      const res = await fetch(`${API_BASE}/api/upload/resolve`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ upload_id: uploadId, action }),
-      });
-      checkAuth(res);
-      const data = await res.json();
-      setMessages((prev) => [
-        ...prev,
-        { role: "assistant", content: data.summary || data.message },
-      ]);
-    } catch (err) {
-      setError(err.message || "Could not resolve the upload.");
-    } finally {
-      setUploading(false);
-    }
+  function confirmPendingUpload(details) {
+    const file = pendingFile;
+    setPendingFile(null);
+    if (file) uploadFile(file, details);
   }
 
   function handleFileInputChange(e) {
     const file = e.target.files?.[0];
     e.target.value = ""; // allow re-selecting the same file later
-    if (file) uploadFile(file);
+    if (file) setPendingFile(file);
   }
 
   function handleDragEnter(e) {
@@ -218,7 +286,7 @@ export default function ChatView({ onSessionExpired }) {
     dragCounter.current = 0;
     setDragActive(false);
     const file = e.dataTransfer.files?.[0];
-    if (file) uploadFile(file);
+    if (file) setPendingFile(file);
   }
 
   function handleSubmit(e) {
@@ -231,24 +299,84 @@ export default function ChatView({ onSessionExpired }) {
   }
 
   return (
-    <div
-      className="content-page"
-      onDragEnter={handleDragEnter}
-      onDragLeave={handleDragLeave}
-      onDragOver={handleDragOver}
-      onDrop={handleDrop}
-    >
-      {dragActive && (
-        <div className="drop-overlay">
-          <div className="drop-overlay-card">Drop a sales report to add it</div>
+    <div className="chat-shell">
+      <div className="chat-history-sidebar">
+        <button type="button" className="chat-history-new" onClick={startNewChat}>
+          + New chat
+        </button>
+        <div className="chat-history-list">
+          {conversations.length === 0 && (
+            <div className="chat-history-empty">No past chats yet.</div>
+          )}
+          {conversations.map((c) => (
+            <div
+              key={c.id}
+              className={`chat-history-item ${c.id === activeId ? "active" : ""}`}
+              onClick={() => renamingId !== c.id && selectConversation(c.id)}
+            >
+              {renamingId === c.id ? (
+                <input
+                  className="chat-history-rename-input"
+                  value={renameValue}
+                  autoFocus
+                  onChange={(e) => setRenameValue(e.target.value)}
+                  onBlur={() => commitRename(c.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") commitRename(c.id);
+                    if (e.key === "Escape") setRenamingId(null);
+                  }}
+                  onClick={(e) => e.stopPropagation()}
+                />
+              ) : (
+                <span className="chat-history-title">{c.title}</span>
+              )}
+              <div className="chat-history-actions">
+                <button
+                  type="button"
+                  className="chat-history-action-btn"
+                  aria-label="Rename conversation"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    startRename(c);
+                  }}
+                >
+                  &#9998;
+                </button>
+                <button
+                  type="button"
+                  className="chat-history-action-btn"
+                  aria-label="Delete conversation"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    deleteConversation(c.id);
+                  }}
+                >
+                  &times;
+                </button>
+              </div>
+            </div>
+          ))}
         </div>
-      )}
-
-      <div className="topbar">
-        <h1 className="title">Sales Insight Agent</h1>
       </div>
 
-      <div className="main">
+      <div
+        className="content-page"
+        onDragEnter={handleDragEnter}
+        onDragLeave={handleDragLeave}
+        onDragOver={handleDragOver}
+        onDrop={handleDrop}
+      >
+        {dragActive && (
+          <div className="drop-overlay">
+            <div className="drop-overlay-card">Drop a sales report to add it</div>
+          </div>
+        )}
+
+        <div className="topbar">
+          <h1 className="title">Fauji Food Vertical AI Brain</h1>
+        </div>
+
+        <div className="main">
         <div className="messages">
           {messages.length === 0 && (
             <div className="empty-state">
@@ -256,14 +384,7 @@ export default function ChatView({ onSessionExpired }) {
             </div>
           )}
           {messages.map((m, i) => (
-            <Message
-              key={i}
-              role={m.role}
-              content={m.content}
-              actions={m.actions}
-              resolved={m.resolved}
-              onAction={(value) => resolveAction(i, m.uploadId, value)}
-            />
+            <Message key={i} role={m.role} content={m.content} />
           ))}
           {(loading || uploading) && <TypingBubble />}
           <div ref={bottomRef} />
@@ -337,6 +458,15 @@ export default function ChatView({ onSessionExpired }) {
           {error && <div className="error-banner">{error}</div>}
         </form>
       </div>
+      </div>
+
+      <UploadDetailsModal
+        file={pendingFile}
+        busy={uploading}
+        categories={categories}
+        onCancel={() => setPendingFile(null)}
+        onConfirm={confirmPendingUpload}
+      />
     </div>
   );
 }

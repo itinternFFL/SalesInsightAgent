@@ -1,0 +1,32 @@
+# Quick self-signed HTTPS for exposing this app on the local network from
+# a single Windows machine - NOT the production deployment path (see
+# nginx-backend.conf / DEPLOYMENT.md for that, which uses a real domain +
+# Let's Encrypt). This exists purely because Microsoft Entra ID refuses any
+# non-localhost redirect URI that isn't https:// - plain-HTTP LAN access
+# works for using the app, but not for signing in via Microsoft SSO.
+#
+# Terminates TLS on 443 and forwards everything to the Vite dev server on
+# 5173, which already proxies /api, /auth, /admin to the backend on 8001
+# (see frontend/vite.config.js) - so this is the only new network hop,
+# not a second copy of that routing.
+#
+# Every visiting browser will show a "not secure" / self-signed warning -
+# expected, since `tls internal` is Caddy's own locally-generated CA, not
+# a publicly trusted one. Run with:  caddy run --config deploy/Caddyfile.lan-https
+
+{
+	# Port 80 is a reserved/privileged port on this Windows machine (needs
+	# admin rights to bind) - skip Caddy's automatic plain-HTTP->HTTPS
+	# redirect listener and serve only on 443, which doesn't have the
+	# same restriction.
+	auto_https disable_redirects
+}
+
+# brain.fv.com is the real hostname (.env's MS_REDIRECT_URI/FRONTEND_URL
+# now point here, and it's what's registered as the Entra ID app's
+# redirect URI) - the IP is kept alongside it purely so a browser that
+# still has it bookmarked doesn't break.
+https://brain.fv.com, https://10.3.105.21 {
+	tls internal
+	reverse_proxy localhost:5173
+}
