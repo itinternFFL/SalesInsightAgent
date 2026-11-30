@@ -1,7 +1,6 @@
 """Build/cache the embedded chunk index and run hybrid top-k retrieval."""
 
 import re
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -9,9 +8,10 @@ from rank_bm25 import BM25Okapi
 
 from src.embeddings import embed
 from src.ingest import MASTER_PARQUET, load_all
+from src.paths import DATA_ROOT
 from src.summarize import build_chunks
 
-CACHE_DIR = Path(__file__).resolve().parent.parent / "cache"
+CACHE_DIR = DATA_ROOT / "cache"
 CHUNKS_PARQUET = CACHE_DIR / "chunks.parquet"
 
 RRF_K = 60  # standard Reciprocal Rank Fusion damping constant

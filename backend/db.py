@@ -8,7 +8,9 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-DB_PATH = Path(__file__).resolve().parent.parent / "db" / "users.db"
+from src.paths import DATA_ROOT
+
+DB_PATH = DATA_ROOT / "db" / "users.db"
 
 ROLES = {"manager", "senior_executive", "executive"}
 

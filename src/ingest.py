@@ -21,9 +21,10 @@ from pathlib import Path
 import pandas as pd
 
 from src.file_types import detect_file_type
+from src.paths import DATA_ROOT
 
-DATA_DIR = Path(__file__).resolve().parent.parent / "data"
-CACHE_DIR = Path(__file__).resolve().parent.parent / "cache"
+DATA_DIR = DATA_ROOT / "data"
+CACHE_DIR = DATA_ROOT / "cache"
 MASTER_PARQUET = CACHE_DIR / "master_sales.parquet"
 
 MAX_HEADER_SCAN_ROWS = 10  # how far down to search for the real header row

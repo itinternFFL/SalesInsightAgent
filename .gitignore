@@ -27,3 +27,4 @@ documents/
 # Bulk-import input for scripts/bulk_import_users.py - real employee names
 # and emails, never goes to GitHub. See employee_roles.csv.example.
 employee_roles.csv
+dev_root/

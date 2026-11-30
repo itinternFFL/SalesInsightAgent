@@ -5,10 +5,26 @@
 # non-localhost redirect URI that isn't https:// - plain-HTTP LAN access
 # works for using the app, but not for signing in via Microsoft SSO.
 #
-# Terminates TLS on 443 and forwards everything to the Vite dev server on
-# 5173, which already proxies /api, /auth, /admin to the backend on 8001
-# (see frontend/vite.config.js) - so this is the only new network hop,
-# not a second copy of that routing.
+# Two hostnames, two different things served:
+#   - brain.fv.com     -> the real production build (frontend/dist/,
+#                         produced by `npm run build`), served as static
+#                         files directly by Caddy - no Vite/Node process
+#                         involved at all. /api, /auth, /admin go straight
+#                         to the backend on 8001. This is what
+#                         .env's MS_REDIRECT_URI/FRONTEND_URL point to,
+#                         and what's registered as the Entra ID app's
+#                         redirect URI.
+#   - braindev.fv.com  -> the live Vite dev server on 5173 (hot-reload,
+#                         unminified, source maps) - unchanged from
+#                         before, just moved off brain.fv.com onto its own
+#                         hostname so the two don't collide. Vite's own
+#                         proxy (frontend/vite.config.js) still handles
+#                         /api, /auth, /admin for this one.
+#
+# Rebuilding: after any frontend change meant for brain.fv.com (prod),
+# re-run `npm run build` in frontend/ - Caddy only serves whatever is
+# already sitting in frontend/dist/, it does not rebuild anything itself.
+# braindev.fv.com always reflects the latest source live, no build step.
 #
 # Every visiting browser will show a "not secure" / self-signed warning -
 # expected, since `tls internal` is Caddy's own locally-generated CA, not
@@ -22,11 +38,24 @@
 	auto_https disable_redirects
 }
 
-# brain.fv.com is the real hostname (.env's MS_REDIRECT_URI/FRONTEND_URL
-# now point here, and it's what's registered as the Entra ID app's
-# redirect URI) - the IP is kept alongside it purely so a browser that
-# still has it bookmarked doesn't break.
+# The IP is kept alongside brain.fv.com purely so a browser that still has
+# it bookmarked doesn't break - it gets the same production build.
 https://brain.fv.com, https://10.3.105.21 {
+	tls internal
+
+	@backend path /api/* /auth/* /admin/*
+	handle @backend {
+		reverse_proxy localhost:8001
+	}
+
+	handle {
+		root * "C:/Users/itintern/Desktop/Manahil/sales agent/frontend/dist"
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+https://braindev.fv.com {
 	tls internal
 	reverse_proxy localhost:5173
 }
